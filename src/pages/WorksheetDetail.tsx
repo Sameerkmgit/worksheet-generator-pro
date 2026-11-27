@@ -9,7 +9,8 @@ import Header from "@/components/Header";
 import Footer from "@/components/Footer";
 import Breadcrumbs from "@/components/Breadcrumbs";
 import { supabase } from "@/integrations/supabase/client";
-import { getWorksheetBySlug, getWorksheetById, getWorksheetImageOverride, getWorksheetCategoryById, getSubcategoryById, WorksheetData } from "@/lib/worksheetStorage";
+import { getWorksheetBySlug, getWorksheetById, getWorksheetImageOverride, getWorksheetCategoryById, getSubcategoryById, WorksheetData, sortWorksheetsNatural } from "@/lib/worksheetStorage";
+import { getWorksheetQuality } from "@/lib/worksheetQuality";
 import { toTitleCase, cleanDisplayTitle, normalizeTitleDashes, toSubjectSlug, toTopicUrl, toWorksheetUrl } from "@/lib/utils";
 import { pickTopicContent } from "@/lib/topicContent";
 import InteractivePracticeBanner from "@/components/InteractivePracticeBanner";
@@ -20,6 +21,12 @@ interface RelatedWorksheet {
   title: string;
   subject: string;
   slug?: string | null;
+}
+
+interface RelatedTopic {
+  id: string;
+  title: string;
+  slug: string;
 }
 
 // Generate dynamic description when DB field is empty
@@ -107,6 +114,8 @@ const WorksheetDetail = () => {
   const [subcategory, setSubcategory] = useState<any>(null);
   const [moreFromTopic, setMoreFromTopic] = useState<RelatedWorksheet[]>([]);
   const [moreFromGrade, setMoreFromGrade] = useState<RelatedWorksheet[]>([]);
+  const [nextWorksheet, setNextWorksheet] = useState<RelatedWorksheet | null>(null);
+  const [relatedTopics, setRelatedTopics] = useState<RelatedTopic[]>([]);
 
   useEffect(() => {
     const loadWorksheet = async () => {
@@ -141,6 +150,16 @@ const WorksheetDetail = () => {
         if (data.categoryId) {
           const categoryData = await getWorksheetCategoryById(data.categoryId);
           setCategory(categoryData);
+
+          const { data: topicLinks } = await supabase
+            .from("worksheet_subcategories")
+            .select("id, title, slug")
+            .eq("category_id", data.categoryId)
+            .eq("is_archived", false)
+            .neq("id", data.subcategoryId || "")
+            .order("sort_order", { ascending: true })
+            .limit(6);
+          setRelatedTopics(topicLinks || []);
         }
         
         // Fetch subcategory for breadcrumbs
@@ -160,12 +179,13 @@ const WorksheetDetail = () => {
             .from("worksheets")
             .select("id, title, subject, slug")
             .eq("subcategory_id", wsData.subcategory_id)
-            .eq("is_archived", false)
-            .neq("id", data.id)
-            .limit(6);
+            .eq("is_archived", false);
           
           if (!topicError && topicWorksheets) {
-            setMoreFromTopic(topicWorksheets);
+            const sorted = sortWorksheetsNatural(topicWorksheets);
+            const currentIndex = sorted.findIndex((item) => item.id === data.id);
+            setNextWorksheet(currentIndex >= 0 ? sorted[currentIndex + 1] || null : null);
+            setMoreFromTopic(sorted.filter((item) => item.id !== data.id).slice(0, 6));
           }
         }
 
@@ -274,6 +294,18 @@ const WorksheetDetail = () => {
 
   // Topic-specific content bank (rotated per worksheet) - falls back to null
   // for topics not written yet, in which case the generic generators are used.
+  const contentQuality = getWorksheetQuality({
+    id: worksheet.id,
+    title: worksheet.title,
+    grade: gradeNum,
+    subject: worksheet.subject,
+    topic: subcategory?.title || worksheet.subCategory || null,
+    questions: worksheet.questions,
+    skills: worksheet.skills,
+    usage: worksheet.usage,
+    faq: worksheet.faq,
+  });
+
   const topicContent = pickTopicContent({
     worksheetId: String(worksheet.id),
     title: worksheet.title,
@@ -335,7 +367,7 @@ const WorksheetDetail = () => {
         <title>{pageTitle}</title>
         <meta name="description" content={pageDescription} />
         <link rel="canonical" href={pageUrl} />
-        <meta name="robots" content="index, follow" />
+        <meta name="robots" content={contentQuality.indexable ? "index, follow" : "noindex, follow"} />
         <meta property="og:title" content={pageTitle} />
         <meta property="og:description" content={pageDescription} />
         <meta property="og:type" content="article" />
@@ -607,6 +639,39 @@ const WorksheetDetail = () => {
           </div>
         </div>
 
+        {(nextWorksheet || (subcategory && category)) && (
+          <section className="px-4 pb-12">
+            <div className="max-w-7xl mx-auto grid grid-cols-1 md:grid-cols-2 gap-6">
+              {subcategory && category && (
+                <Card>
+                  <CardContent className="p-6">
+                    <p className="text-sm text-muted-foreground mb-2">Current topic</p>
+                    <h2 className="text-xl font-bold mb-3">Browse all {toTitleCase(subcategory.title)} worksheets</h2>
+                    <Button asChild variant="outline">
+                      <Link to={toTopicUrl(gradeNum, category.subject, subcategory.slug || subcategory.id)}>
+                        View the full topic <ArrowRight className="ml-2 h-4 w-4" />
+                      </Link>
+                    </Button>
+                  </CardContent>
+                </Card>
+              )}
+              {nextWorksheet && (
+                <Card>
+                  <CardContent className="p-6">
+                    <p className="text-sm text-muted-foreground mb-2">Next in this series</p>
+                    <h2 className="text-xl font-bold mb-3">{toTitleCase(cleanDisplayTitle(nextWorksheet.title))}</h2>
+                    <Button asChild>
+                      <Link to={toWorksheetUrl(nextWorksheet)}>
+                        Open next worksheet <ArrowRight className="ml-2 h-4 w-4" />
+                      </Link>
+                    </Button>
+                  </CardContent>
+                </Card>
+              )}
+            </div>
+          </section>
+        )}
+
         {/* More from this Topic Section */}
         {moreFromTopic.length > 0 && (
           <section className="py-12 px-4 bg-secondary/5">
@@ -665,6 +730,21 @@ const WorksheetDetail = () => {
                       </CardContent>
                     </Card>
                   </Link>
+                ))}
+              </div>
+            </div>
+          </section>
+        )}
+
+        {relatedTopics.length > 0 && category && (
+          <section className="py-10 px-4 bg-secondary/5">
+            <div className="max-w-7xl mx-auto">
+              <h2 className="text-2xl font-bold mb-5 text-foreground font-heading">Related topics in Grade {gradeNum} {subjectName}</h2>
+              <div className="flex flex-wrap gap-3">
+                {relatedTopics.map((topic) => (
+                  <Button key={topic.id} asChild variant="outline">
+                    <Link to={toTopicUrl(gradeNum, category.subject, topic.slug)}>{toTitleCase(topic.title)}</Link>
+                  </Button>
                 ))}
               </div>
             </div>

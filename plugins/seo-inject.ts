@@ -13,6 +13,7 @@ import { pickTopicContent } from "../src/lib/topicContent";
 import { blogArticles } from "../src/lib/blogArticles";
 import { getTopicSEOContent } from "../src/lib/seoContent";
 import { toTitleCase as utilTitleCase, toTopicUrl as utilToTopicUrl } from "../src/lib/utils";
+import { getWorksheetQuality } from "../src/lib/worksheetQuality";
 
 /** Pulls plain question strings out of the stored questions JSON. */
 function extractQuestions(raw: unknown): string[] {
@@ -642,14 +643,25 @@ interface WorksheetRecord {
   subject: string | null;
   sub_category: string | null;
   questions: unknown;
+  category_id: string | null;
+  subcategory_id: string | null;
 }
+
+const bySeriesOrder = (a: { title: string | null; id: string }, b: { title: string | null; id: string }) => {
+  const numberFor = (title: string | null) => {
+    const match = title?.match(/worksheet\s*#?\s*(\d+)/i) || title?.match(/(\d+)(?!.*\d)/);
+    return match ? parseInt(match[1], 10) : Number.POSITIVE_INFINITY;
+  };
+  const difference = numberFor(a.title) - numberFor(b.title);
+  return difference || (a.title || "").localeCompare(b.title || "", undefined, { numeric: true }) || a.id.localeCompare(b.id);
+};
 
 async function generateWorksheetPages(distDir: string, baseHtml: string) {
   const all: WorksheetRecord[] = [];
   const pageSize = 1000;
   for (let offset = 0; ; offset += pageSize) {
     const res = await fetch(
-      `${SUPABASE_URL}/rest/v1/worksheets?is_archived=eq.false&select=id,slug,title,grade,subject,sub_category,questions&order=id.asc&limit=${pageSize}&offset=${offset}`,
+      `${SUPABASE_URL}/rest/v1/worksheets?is_archived=eq.false&select=id,slug,title,grade,subject,sub_category,questions,category_id,subcategory_id&order=id.asc&limit=${pageSize}&offset=${offset}`,
       {
         headers: {
           apikey: SUPABASE_ANON_KEY,
@@ -666,13 +678,40 @@ async function generateWorksheetPages(distDir: string, baseHtml: string) {
     if (batch.length < pageSize) break;
   }
 
+  const [cats, subs] = await Promise.all([
+    restGet<{ id: string; grade: string | number; subject: string }>("worksheet_categories?select=id,grade,subject&order=id.asc"),
+    restGet<{ id: string; title: string; slug: string; category_id: string }>("worksheet_subcategories?is_archived=eq.false&select=id,title,slug,category_id&order=sort_order.asc"),
+  ]);
+  const catById = new Map(cats.map((cat) => [cat.id, cat]));
+  const subById = new Map(subs.map((sub) => [sub.id, sub]));
+  const bySubcategory = new Map<string, WorksheetRecord[]>();
+  for (const item of all) {
+    if (!item.subcategory_id) continue;
+    const list = bySubcategory.get(item.subcategory_id) || [];
+    list.push(item);
+    bySubcategory.set(item.subcategory_id, list);
+  }
+  for (const list of bySubcategory.values()) list.sort(bySeriesOrder);
+
   let written = 0;
+  let indexable = 0;
+  const weakCanonicalUrls = new Set<string>();
   for (const w of all) {
     const rawTitle = normalizeTitleDashes((w.title || "").trim());
     if (!rawTitle) continue;
     const gradeNum = (w.grade || "").toString().replace("Grade ", "").trim();
     const subject = toTitleCase((w.subject || "").toString());
-    const topicName = rawTitle.split("-")[0]?.replace(/\([^)]*\)/g, "").trim() || rawTitle;
+    const subcategory = w.subcategory_id ? subById.get(w.subcategory_id) : null;
+    const category = w.category_id ? catById.get(w.category_id) : subcategory ? catById.get(subcategory.category_id) : null;
+    const topicName = subcategory?.title || w.sub_category || rawTitle.split("-")[0]?.replace(/\([^)]*\)/g, "").trim() || rawTitle;
+    const quality = getWorksheetQuality({
+      id: w.id,
+      title: rawTitle,
+      grade: gradeNum,
+      subject: (w.subject || "").toString(),
+      topic: topicName,
+      questions: w.questions,
+    });
     const canonicalPath = `/worksheet/${w.slug || w.id}`;
     const canonicalUrl = `${SITE_URL}${canonicalPath}`;
     const title = `${rawTitle} | WizKidsHub`;
@@ -686,7 +725,7 @@ async function generateWorksheetPages(distDir: string, baseHtml: string) {
       `<meta property="og:type" content="article" />`,
       `<meta property="og:url" content="${escapeHtml(canonicalUrl)}" />`,
       `<link rel="canonical" href="${escapeHtml(canonicalUrl)}" />`,
-      `<meta name="robots" content="index, follow" />`,
+      `<meta name="robots" content="${quality.indexable ? "index, follow" : "noindex, follow"}" />`,
     ].join("\n    ");
 
     const jsonLd = `<script type="application/ld+json">${JSON.stringify({
@@ -745,6 +784,19 @@ async function generateWorksheetPages(distDir: string, baseHtml: string) {
       }
     }
 
+    parts.push(`<nav aria-label="Continue worksheet practice"><h2>Continue practising</h2><ul>`);
+    if (category && subcategory) {
+      const topicPath = utilToTopicUrl(gradeNum, category.subject, subcategory.slug);
+      parts.push(`<li><a href="${escapeHtml(topicPath)}">Browse all ${escapeHtml(topicName)} worksheets</a></li>`);
+      const series = bySubcategory.get(subcategory.id) || [];
+      const currentIndex = series.findIndex((item) => item.id === w.id);
+      const next = currentIndex >= 0 ? series[currentIndex + 1] : null;
+      if (next?.slug) parts.push(`<li><a href="/worksheet/${escapeHtml(next.slug)}">Next in this series: ${escapeHtml(normalizeTitleDashes(next.title || "Next worksheet"))}</a></li>`);
+      for (const related of subs.filter((item) => item.category_id === category.id && item.id !== subcategory.id).slice(0, 4)) {
+        parts.push(`<li><a href="${escapeHtml(utilToTopicUrl(gradeNum, category.subject, related.slug))}">Related topic: ${escapeHtml(related.title)}</a></li>`);
+      }
+    }
+    parts.push(`</ul></nav>`);
 
     parts.push(`</article>`);
     const seoBlock = parts.join("\n");
@@ -754,6 +806,8 @@ async function generateWorksheetPages(distDir: string, baseHtml: string) {
     // Canonical (slug) URL
     writeRouteHtml(distDir, canonicalPath, html);
     written++;
+    if (quality.indexable) indexable++;
+    else weakCanonicalUrls.add(canonicalUrl);
 
     // Numeric-id URL: kept for legacy links, but noindex so Google only
     // indexes the canonical slug URL (avoids "Page with redirect" reports)
@@ -772,7 +826,16 @@ async function generateWorksheetPages(distDir: string, baseHtml: string) {
     }
   }
 
-  console.log(`SEO inject: ${written} worksheet pages generated`);
+  const sitemapPath = path.join(distDir, "sitemap.xml");
+  if (weakCanonicalUrls.size > 0 && fs.existsSync(sitemapPath)) {
+    const sitemap = fs.readFileSync(sitemapPath, "utf-8");
+    const filtered = sitemap.replace(/  <url>[\s\S]*?<\/url>\n/g, (entry) => {
+      const match = entry.match(/<loc>([^<]+)<\/loc>/);
+      return match && weakCanonicalUrls.has(match[1]) ? "" : entry;
+    });
+    fs.writeFileSync(sitemapPath, filtered, "utf-8");
+  }
+  console.log(`SEO inject: ${written} worksheet pages generated; ${indexable} indexable canonical pages; ${weakCanonicalUrls.size} noindexed canonical pages`);
 }
 
 async function restGet<T>(query: string): Promise<T[]> {
@@ -841,9 +904,11 @@ async function generateTopicPages(distDir: string, baseHtml: string) {
   const subs = await restGet<{ id: string; title: string; slug: string; category_id: string }>(
     "worksheet_subcategories?is_archived=eq.false&select=id,title,slug,category_id&order=sort_order.asc"
   );
-  const ws = await restGet<{ id: number; slug: string | null; title: string; subcategory_id: string | null }>(
-    "worksheets?is_archived=eq.false&subcategory_id=not.is.null&select=id,slug,title,subcategory_id&order=id.asc"
+  const ws = await restGet<{ id: number; slug: string | null; title: string; subcategory_id: string | null; questions: unknown }>(
+    "worksheets?is_archived=eq.false&subcategory_id=not.is.null&select=id,slug,title,subcategory_id,questions&order=id.asc"
   );
+  const overrides = await restGet<SeoRecord>("seo_page_overrides?is_active=eq.true&page_type=eq.topic&select=*");
+  const overrideByPath = new Map(overrides.map((record) => [record.page_path, record]));
   const catById = new Map(cats.map((c) => [c.id, c]));
   const wsBySub = new Map<string, typeof ws>();
   for (const w of ws) {
@@ -864,8 +929,9 @@ async function generateTopicPages(distDir: string, baseHtml: string) {
     const topicTitle = normalizeTitleDashes(utilTitleCase(sub.title));
     const subjectLabel = utilTitleCase(cat.subject);
     const gradeLabel = `Grade ${grade}`;
-    const title = normalizeTitleDashes(`${topicTitle} Worksheets for ${gradeLabel} ${subjectLabel} - Free Printable | WizKidsHub`);
-    const description = `Download free printable ${topicTitle} worksheets for ${gradeLabel} ${subjectLabel}. Perfect for practice, homework, and classroom learning.`;
+    const override = overrideByPath.get(topicPath);
+    const title = normalizeTitleDashes(override?.meta_title || `${topicTitle} Worksheets for ${gradeLabel} ${subjectLabel} - Free Printable | WizKidsHub`);
+    const description = override?.meta_description || `Download free printable ${topicTitle} worksheets for ${gradeLabel} ${subjectLabel}. Perfect for practice, homework, and classroom learning.`;
 
     const metaTags = [
       `<title>${escapeHtml(title)}</title>`,
@@ -892,14 +958,23 @@ async function generateTopicPages(distDir: string, baseHtml: string) {
     parts.push(`<article data-seo-prerender="true" style="max-width:900px;margin:0 auto;padding:2rem 1rem;font-family:system-ui,sans-serif;color:#333">`);
     parts.push(`<h1>${escapeHtml(topicTitle)} Worksheets</h1>`);
     parts.push(`<p>${list.length} free printable ${escapeHtml(topicTitle.toLowerCase())} worksheet${list.length !== 1 ? "s" : ""} for ${gradeLabel} ${escapeHtml(subjectLabel)} students.</p>`);
-    if (seo.intro) parts.push(`<p>${escapeHtml(seo.intro)}</p>`);
-    if (seo.whatKidsLearn?.length) {
-      parts.push(`<h2>What Kids Will Learn</h2><ul>${seo.whatKidsLearn.map((i) => `<li>${escapeHtml(i)}</li>`).join("")}</ul>`);
+    const displayIntro = override?.intro || seo.intro;
+    const displayLearn = override?.what_kids_learn_json || seo.whatKidsLearn;
+    const extractedExamples = list.flatMap((worksheet) => extractQuestions(worksheet.questions).slice(0, 1)).slice(0, 3);
+    const displayQuestions = override?.example_questions_json || (extractedExamples.length > 0 ? extractedExamples : seo.exampleQuestions);
+    const displayTips = override?.practice_tips || seo.practiceTips;
+    if (displayIntro) parts.push(`<p>${escapeHtml(displayIntro)}</p>`);
+    if (displayLearn?.length) {
+      parts.push(`<h2>What Kids Will Learn</h2><ul>${displayLearn.map((i) => `<li>${escapeHtml(i)}</li>`).join("")}</ul>`);
     }
-    if (seo.exampleQuestions?.length) {
-      parts.push(`<h2>Example Questions</h2><ol>${seo.exampleQuestions.map((q) => `<li>${escapeHtml(q)}</li>`).join("")}</ol>`);
+    if (displayQuestions?.length) {
+      parts.push(`<h2>Example Questions</h2><ol>${displayQuestions.map((q) => `<li>${escapeHtml(q)}</li>`).join("")}</ol>`);
     }
-    if (seo.practiceTips) parts.push(`<h2>Practice Tips for Parents &amp; Teachers</h2><p>${escapeHtml(seo.practiceTips)}</p>`);
+    if (displayTips) parts.push(`<h2>Practice Tips for Parents &amp; Teachers</h2><p>${escapeHtml(displayTips)}</p>`);
+    if (seo.faq?.length) {
+      parts.push(`<h2>Questions About ${escapeHtml(topicTitle)}</h2>`);
+      for (const item of seo.faq) parts.push(`<h3>${escapeHtml(item.question)}</h3><p>${escapeHtml(item.answer)}</p>`);
+    }
     parts.push(`<h2>Worksheets in this topic</h2><ul>`);
     for (const w of list) {
       const href = w.slug ? `/worksheet/${w.slug}` : `/worksheet/${w.id}`;
@@ -990,6 +1065,7 @@ export default function seoInjectPlugin(): Plugin {
         if (records.length === 0) return;
 
         for (const record of records) {
+          if (record.page_type === "topic") continue;
           const routePath = record.page_path; // e.g. /categories/grade-1/math
           const canonicalUrl = `${SITE_URL}${routePath}`;
 

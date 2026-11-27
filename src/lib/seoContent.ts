@@ -2,6 +2,7 @@
  * Generates unique, grade-appropriate SEO content for Subject and Topic pages.
  * All content is deterministic based on grade + subject + topic combination.
  */
+import { getTopicContentBank, type FaqEntry } from "./topicContent";
 
 // ─── SUBJECT PAGE CONTENT ───────────────────────────────────────────
 
@@ -377,6 +378,7 @@ interface TopicSEOContent {
   whatKidsLearn: string[];
   exampleQuestions: string[];
   practiceTips: string;
+  faq?: FaqEntry[];
 }
 
 // Topic content is generated dynamically based on grade + subject + topic
@@ -583,6 +585,7 @@ const topicPracticeTips: Record<string, Record<string, (grade: string, topic: st
 };
 
 export function getTopicSEOContent(grade: string, subject: string, topic: string): TopicSEOContent {
+  const bank = getTopicContentBank(grade, subject, topic);
   const subj = subject.toLowerCase();
   const topicKey = topic.toLowerCase().replace(/[^a-z ]/g, "").trim();
 
@@ -606,5 +609,15 @@ export function getTopicSEOContent(grade: string, subject: string, topic: string
   const tipFn = tipFns[topicKey] || tipFns.default;
   const practiceTips = tipFn(grade, topic);
 
-  return { intro, whatKidsLearn, exampleQuestions, practiceTips };
+  const bankIntro = bank
+    ? `${topic} worksheets for Grade ${grade} ${subject} help children ${bank.objectives[0].charAt(0).toLowerCase()}${bank.objectives[0].slice(1).replace(/\.$/, "")} and ${bank.objectives[1].charAt(0).toLowerCase()}${bank.objectives[1].slice(1).replace(/\.$/, "")}. The numbered printable sheets give children repeated practice with these specific skills while helping adults see which steps need more support.`
+    : null;
+
+  return {
+    intro: bank?.intro || bankIntro || intro,
+    whatKidsLearn: bank?.objectives.slice(0, 5) || whatKidsLearn,
+    exampleQuestions: bank?.exampleQuestions || exampleQuestions,
+    practiceTips: bank?.usage[0] || practiceTips,
+    faq: bank?.faq,
+  };
 }

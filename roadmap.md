@@ -8,11 +8,11 @@
 
 - [x] Extract sample questions from worksheet PDFs (808 of 815 worksheets now show real questions)
 - [x] Topic-specific objectives / usage / FAQ for the top 10 topics, plus 15 more topics (batch 2)
-- [ ] Worksheet 690 has no readable questions in its PDF - needs a sample question entered manually in admin
+- [ ] Seven worksheets (IDs 275, 277, 558, 666, 667, 685, 690) have no readable extracted questions - enter sample questions manually in admin to make them eligible for indexing
 - [x] Batch 4 topic content: English grammar (1-5), phonics (3-5), vocabulary (4-5), reading (3-5), shapes (1-2)
 
-- [ ] Audit worksheet content quality and report weak pages by topic
-- [ ] Noindex weak worksheet pages and exclude them from the sitemap
-- [ ] Finish unique topic content, largest topics first
-- [ ] Add topic, related-topic, and next-in-series internal links
-- [ ] Improve practice.wizkidshub.com initial HTML and sitemap when its project is available
+- [x] Audit worksheet content quality and report weak pages by topic
+- [x] Noindex weak worksheet pages and exclude them from the sitemap
+- [x] Finish unique topic content, largest topics first
+- [x] Add topic, related-topic, and next-in-series internal links
+- [ ] Improve practice.wizkidshub.com initial HTML and sitemap in the separate Bright Start Worksheets project; blocked because this chat cannot edit or publish that project

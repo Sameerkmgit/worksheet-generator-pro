@@ -151,7 +151,7 @@ Deno.serve(async (req) => {
     console.log("Fetching worksheets...");
     const { data: worksheets, error: wsError } = await supabase
       .from("worksheets")
-      .select("id, slug, updated_at")
+      .select("id, slug, updated_at, questions")
       .eq("is_archived", false)
       .order("created_at", { ascending: false });
 
@@ -161,7 +161,7 @@ Deno.serve(async (req) => {
       for (const ws of worksheets) {
         // Only list canonical slug URLs. Numeric-id URLs redirect to slugs,
         // so including them makes Google report "Page with redirect".
-        if (!ws.slug) {
+        if (!ws.slug || !Array.isArray(ws.questions) || ws.questions.length === 0) {
           skipped++;
           continue;
         }

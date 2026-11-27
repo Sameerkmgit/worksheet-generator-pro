@@ -13,6 +13,7 @@
 import { TOPIC_CONTENT_BATCH_2 } from "./topicContentBatch2";
 import { TOPIC_CONTENT_BATCH_3 } from "./topicContentBatch3";
 import { TOPIC_CONTENT_BATCH_4 } from "./topicContentBatch4";
+import { TOPIC_CONTENT_BATCH_5 } from "./topicContentBatch5";
 
 export interface FaqEntry {
   question: string;
@@ -20,6 +21,9 @@ export interface FaqEntry {
 }
 
 export interface TopicContentBank {
+  /** Optional topic-page introduction and examples for newer editorial entries. */
+  intro?: string;
+  exampleQuestions?: string[];
   /** Pool of objectives - 4 are shown per page, rotated. */
   objectives: string[];
   /** Full "How to Use This Worksheet" paragraphs, one shown per page. */
@@ -535,6 +539,7 @@ const TOPIC_CONTENT: Record<string, TopicContentBank> = {
   ...TOPIC_CONTENT_BATCH_2,
   ...TOPIC_CONTENT_BATCH_3,
   ...TOPIC_CONTENT_BATCH_4,
+  ...TOPIC_CONTENT_BATCH_5,
 };
 
 /** Normalise a topic key so lookups are tolerant of casing and spacing. */
@@ -599,6 +604,14 @@ export function pickTopicContent(params: {
     usage: bank.usage[seed % bank.usage.length],
     faq: rotate(bank.faq, seed, 3),
   };
+}
+
+export function getTopicContentBank(
+  grade: string | number,
+  subject: string,
+  topic: string
+): TopicContentBank | null {
+  return TOPIC_CONTENT[makeKey(grade, subject, topic)] || null;
 }
 
 /** Topics currently covered by the bank (for auditing / reporting). */

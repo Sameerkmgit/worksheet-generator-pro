@@ -12,6 +12,8 @@ import { supabase } from "@/integrations/supabase/client";
 import { toTitleCase, cleanDisplayTitle, normalizeTitleDashes, toSubjectSlug, fromSubjectSlug, toTopicUrl, toWorksheetUrl } from "@/lib/utils";
 import InteractivePracticeBanner from "@/components/InteractivePracticeBanner";
 import { getTopicSEOContent } from "@/lib/seoContent";
+import { sortWorksheetsNatural } from "@/lib/worksheetStorage";
+import { extractWorksheetQuestions } from "@/lib/worksheetQuality";
 import { useSeoOverride } from "@/hooks/useSeoOverride";
 
 const getPdfEmbedUrl = (pdfUrl: string): string => {
@@ -29,6 +31,7 @@ interface WorksheetRow {
   image_url: string | null;
   subject: string;
   slug?: string | null;
+  questions?: unknown;
 }
 
 interface RelatedTopic {
@@ -104,12 +107,12 @@ const TopicPage = () => {
         // Fetch worksheets for this topic
         const { data: wsData } = await supabase
           .from("worksheets")
-          .select("id, title, description, pdf_url, image_url, subject, slug")
+          .select("id, title, description, pdf_url, image_url, subject, slug, questions")
           .eq("subcategory_id", subData.id)
           .eq("is_archived", false)
           .order("created_at", { ascending: false });
 
-        setWorksheets(wsData || []);
+        setWorksheets(sortWorksheetsNatural(wsData || []));
 
         // Fetch related topics (other subcategories in same category)
         const { data: relatedData } = await supabase
@@ -254,8 +257,10 @@ const TopicPage = () => {
           const seo = getTopicSEOContent(gradeNumber, subjectLabel, topicTitle);
           const displayIntro = override?.intro || seo.intro;
           const displayLearn = override?.what_kids_learn_json || seo.whatKidsLearn;
-          const displayQuestions = override?.example_questions_json || seo.exampleQuestions;
+          const extractedExamples = worksheets.flatMap((worksheet) => extractWorksheetQuestions(worksheet.questions).slice(0, 1)).slice(0, 3);
+          const displayQuestions = override?.example_questions_json || (extractedExamples.length > 0 ? extractedExamples : seo.exampleQuestions);
           const displayTips = override?.practice_tips || seo.practiceTips;
+          const displayFaq = seo.faq || [];
           return (
             <section className="py-10 px-4 bg-secondary/5">
               <div className="max-w-4xl mx-auto prose prose-lg">
@@ -293,6 +298,22 @@ const TopicPage = () => {
                       Practice Tips for Parents & Teachers
                     </h2>
                     <p className="text-muted-foreground leading-relaxed">{displayTips}</p>
+                  </>
+                )}
+
+                {displayFaq.length > 0 && (
+                  <>
+                    <h2 className="text-xl font-heading font-semibold text-foreground mt-8 mb-4">
+                      Questions About {topicTitle}
+                    </h2>
+                    <div className="space-y-5">
+                      {displayFaq.map((item, i) => (
+                        <div key={i}>
+                          <h3 className="text-base font-semibold text-foreground mb-2">{item.question}</h3>
+                          <p className="text-muted-foreground leading-relaxed">{item.answer}</p>
+                        </div>
+                      ))}
+                    </div>
                   </>
                 )}
               </div>
